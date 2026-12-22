@@ -4,7 +4,48 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Stress Bench: 2D stress and rosette analysis</title>
-<link rel="stylesheet" href="css/style.css">
+<style>
+:root{--ink:#e8f1ff;--mute:#9fb8da;--bg:#0c2340;--card:#102c50;--line:#2b4c78;--accent:#ffc857;--shear:#ff7a85;--normal:#6fe3c4}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.5 system-ui,sans-serif;color:var(--ink);background:var(--bg) linear-gradient(#ffffff0a 1px,transparent 1px) 0 0/24px 24px;background-image:linear-gradient(#ffffff0a 1px,transparent 1px),linear-gradient(90deg,#ffffff0a 1px,transparent 1px);background-size:24px 24px}
+header,nav,main{max-width:1100px;margin:auto;padding:0 16px}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding-top:20px}
+h1{margin:0;font:700 2rem ui-monospace,Consolas,monospace;letter-spacing:.04em;color:var(--accent)}
+header p{margin:0;color:var(--mute)}
+h2{font-size:1.1rem;color:var(--accent)}
+nav{display:flex;gap:4px;border-bottom:2px solid var(--line);margin-top:14px;margin-bottom:16px;overflow-x:auto}
+nav button{border:0;border-radius:6px 6px 0 0;background:none}
+nav button[aria-selected=true]{background:var(--accent);color:#14233a;font-weight:700}
+button,input,select{font:inherit;color:var(--ink);background:#0a1d36;border:1px solid var(--line);border-radius:6px;padding:7px 10px}
+button{cursor:pointer}button:hover{border-color:var(--accent)}
+button[aria-pressed=true]{background:var(--accent);color:#14233a}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+section{display:none}section.on{display:block}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin:0 0 14px}
+.inputs{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px}
+label{display:flex;flex-direction:column;font-size:.85rem;color:var(--mute);gap:3px}
+input,select{width:100%;min-width:0}
+.wide{grid-column:1/-1}
+.angle{display:flex;gap:10px}.angle input[type=range]{flex:1;accent-color:var(--accent)}.angle input[type=number]{width:100px}
+.buttons{display:flex;gap:8px;flex-wrap:wrap}
+.error{color:var(--shear);font-weight:600}.error:empty{display:none}
+.results{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-bottom:14px}
+.stat{border-left:3px solid var(--accent);background:var(--card);padding:8px 10px;border-radius:0 6px 6px 0}
+.stat span{display:block;font-size:.8rem;color:var(--mute)}
+.stat b{font:600 1.15rem ui-monospace,Consolas,monospace}
+.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:14px}
+figure{margin:0 0 14px}figcaption{font-weight:700}figcaption small{font-weight:400;color:var(--mute);margin-left:6px}
+svg{width:100%;height:auto;display:block}
+#mohr{touch-action:none;cursor:grab}
+svg text{fill:var(--ink);font:13px ui-monospace,Consolas,monospace;paint-order:stroke;stroke:var(--card);stroke-width:3px}
+pre{white-space:pre-wrap;font:13px/1.7 ui-monospace,Consolas,monospace;overflow-x:auto}
+summary{cursor:pointer;font-weight:700}
+table{width:100%;border-collapse:collapse;font:13px ui-monospace,Consolas,monospace}
+th,td{text-align:right;padding:4px 6px;border-bottom:1px solid var(--line)}th:first-child,td:first-child{text-align:left}
+.ok{color:var(--normal)}.bad{color:var(--shear)}
+.scroll{overflow-x:auto}
+@media print{nav,button{display:none}section{display:block}}
+</style>
 </head>
 <body>
 <header>
@@ -97,8 +138,398 @@ Delta:       εx=εa   εy=(2εb+2εc−εa)/3  γxy=2(εb−εc)/√3
 σ1 = E/(1−ν²)·(ε1+νε2)    σ2 = E/(1−ν²)·(ε2+νε1)    G = E/[2(1+ν)]</pre>
 </section>
 </main>
-<script src="js/mechanics.js"></script>
-<script src="js/validation.js"></script>
-<script src="js/app.js"></script>
+<script>
+// ===== mechanics =====
+/* Pure mechanics: no DOM code, so it can be tested with Node.
+   Angles are degrees, counter-clockwise (CCW) positive from +x. Tension positive. */
+(function (root) {
+  "use strict";
+  const rad = d => d * Math.PI / 180;
+  const deg = r => r * 180 / Math.PI;
+
+  /* Stresses on the face whose outward normal is at theta to +x. */
+  function transform(sx, sy, txy, theta) {
+    const h = (sx - sy) / 2, c = Math.cos(2 * rad(theta)), s = Math.sin(2 * rad(theta));
+    return { sn: (sx + sy) / 2 + h * c + txy * s, tn: -h * s + txy * c };
+  }
+
+  function analyseStress(sx, sy, txy, theta) {
+    const avg = (sx + sy) / 2, h = (sx - sy) / 2;
+    const R = Math.hypot(h, txy);
+    const scale = Math.max(Math.abs(sx), Math.abs(sy), Math.abs(txy), 1);
+    const isotropic = R <= 1e-9 * scale;          // circle is a point: every direction is principal
+    const tp1 = isotropic ? 0 : deg(0.5 * Math.atan2(txy, h));
+    const s1 = avg + R, s2 = avg - R;
+    return {
+      avg, R, s1, s2, isotropic,
+      tp1, tp2: tp1 > 0 ? tp1 - 90 : tp1 + 90,
+      tmax: R, ts: tp1 - 45,                      // plane carrying +tau_max
+      tmaxAbs: Math.max(s1 - s2, Math.abs(s1), Math.abs(s2)) / 2, // third principal stress = 0
+      vonMises: Math.sqrt(s1 * s1 - s1 * s2 + s2 * s2),
+      plane: transform(sx, sy, txy, theta)
+    };
+  }
+
+  /* Gauge readings -> strain components (gamma is ENGINEERING shear strain). Gauge a lies on +x. */
+  function rosetteComponents(type, ea, eb, ec) {
+    if (type === "rectangular") return { ex: ea, ey: ec, gxy: 2 * eb - ea - ec };
+    if (type === "delta") return { ex: ea, ey: (2 * eb + 2 * ec - ea) / 3, gxy: 2 * (eb - ec) / Math.sqrt(3) };
+    throw new Error("Unknown rosette type: " + type);
+  }
+
+  /* Strains in microstrain, E in GPa, stresses returned in MPa. */
+  function analyseRosette(type, ea, eb, ec, E, nu) {
+    if (!(E > 0)) throw new Error("Young's modulus must be greater than 0.");
+    if (!(nu > -1 && nu < 0.5)) throw new Error("Poisson's ratio must lie between -1 and 0.5 (isotropic material).");
+    const c = rosetteComponents(type, ea, eb, ec);
+    const m = analyseStress(c.ex, c.ey, c.gxy / 2, 0);   // same circle, with tau -> gamma/2
+    const k = E / (1 - nu * nu) * 1e-3;                  // GPa x microstrain = 1e-3 MPa
+    const G = E / (2 * (1 + nu));
+    const s1 = k * (m.s1 + nu * m.s2), s2 = k * (m.s2 + nu * m.s1);
+    return {
+      ex: c.ex, ey: c.ey, gxy: c.gxy,
+      avg: m.avg, R: m.R, e1: m.s1, e2: m.s2, gmax: 2 * m.R, isotropic: m.isotropic,
+      tp1: m.tp1, tp2: m.tp2,
+      e3: -nu / (1 - nu) * (c.ex + c.ey),
+      sx: k * (c.ex + nu * c.ey), sy: k * (c.ey + nu * c.ex), txy: G * c.gxy * 1e-3,
+      s1, s2, tmax: (s1 - s2) / 2, G
+    };
+  }
+
+  const api = { rad, deg, transform, analyseStress, rosetteComponents, analyseRosette };
+  if (typeof module !== "undefined") module.exports = api; else root.Mech = api;
+})(this);
+</script>
+<script>
+// ===== validation =====
+/* Validation scenarios. "expected" values are fixed numbers worked by hand (see README),
+   NOT produced by mechanics.js. */
+(function (root) {
+  "use strict";
+  const cases = [
+    { id: "S1", title: "2D stress: biaxial tension with shear", kind: "stress",
+      input: { sx: 80, sy: 20, txy: 40, theta: 30 },
+      expected: { s1: 100, s2: 0, tp1: 26.565, tmax: 50, sn: 99.641, tn: -5.981 } },
+    { id: "S2", title: "2D stress: compression/tension, negative shear and angle", kind: "stress",
+      input: { sx: -40, sy: 100, txy: -24, theta: -20 },
+      expected: { s1: 104, s2: -44, tp1: -80.538, tmax: 74, sn: -8.196, tn: -63.380 } },
+    { id: "R1", title: "Rectangular rosette on steel", kind: "rectangular",
+      input: { ea: 500, eb: 600, ec: -100, E: 200, nu: 0.3 },
+      expected: { ex: 500, ey: -100, gxy: 800, e1: 700, e2: -300, tp1: 26.565, s1: 134.066, s2: -19.780 } },
+    { id: "D1", title: "Delta rosette on aluminium", kind: "delta",
+      input: { ea: 600, eb: 300, ec: -300, E: 70, nu: 0.33 },
+      expected: { ex: 600, ey: -200, gxy: 692.820, e1: 729.150, e2: -329.150, tp1: 20.447, s1: 48.746, s2: -6.955 } }
+  ];
+
+  function run(M, c) {
+    const i = c.input;
+    let r;
+    if (c.kind === "stress") {
+      r = M.analyseStress(i.sx, i.sy, i.txy, i.theta);
+      r.sn = r.plane.sn; r.tn = r.plane.tn;
+    } else r = M.analyseRosette(c.kind, i.ea, i.eb, i.ec, i.E, i.nu);
+    return Object.keys(c.expected).map(k => {
+      const diff = r[k] - c.expected[k];
+      return { key: k, expected: c.expected[k], computed: r[k], diff, pass: Math.abs(diff) <= 0.002 };
+    });
+  }
+
+  const api = { cases, run };
+  if (typeof module !== "undefined") module.exports = api; else root.Validation = api;
+})(this);
+</script>
+<script>
+// ===== app =====
+(function () {
+  "use strict";
+  const M = window.Mech, V = window.Validation;
+  const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+  const sForm = $("#stressForm"), rForm = $("#rosetteForm");
+  const fmt = (v, d = 3) => (Math.abs(v) < 0.5 * 10 ** -d ? 0 : v).toFixed(d);
+  const C = { line: "#2b4c78", ink: "#e8f1ff", mute: "#9fb8da", accent: "#ffc857", shear: "#ff7a85", normal: "#6fe3c4" };
+
+  /* ---------- SVG helpers ---------- */
+  const line = (x1, y1, x2, y2, col = C.ink, w = 1.5, extra = "") =>
+    `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="${w}" ${extra}/>`;
+  const text = (x, y, t, anchor = "middle", col) =>
+    `<text x="${x}" y="${y}" text-anchor="${anchor}"${col ? ` style="fill:${col}"` : ""}>${t}</text>`;
+  const dot = (x, y, col, r = 5) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${col}"/>`;
+  function arrow(x1, y1, x2, y2, col, w = 3) {
+    const a = Math.atan2(y2 - y1, x2 - x1), h = 9;
+    const p = d => `${x2 - h * Math.cos(a + d)},${y2 - h * Math.sin(a + d)}`;
+    return line(x1, y1, x2, y2, col, w) + `<polygon points="${x2},${y2} ${p(0.45)} ${p(-0.45)}" fill="${col}"/>`;
+  }
+  function arc(cx, cy, r, from, to, col) {   // degrees, CCW positive on screen
+    let pts = [];
+    for (let i = 0; i <= 60; i++) {
+      const a = M.rad(from + (to - from) * i / 60);
+      pts.push(`${cx + r * Math.cos(a)},${cy - r * Math.sin(a)}`);
+    }
+    return `<polyline points="${pts.join(" ")}" fill="none" stroke="${col}" stroke-width="2"/>`;
+  }
+
+  /* ---------- Mohr's circle (shear axis positive DOWN) ---------- */
+  function drawMohr(svg, o) {
+    const W = 520, H = 440, cx = 260, cy = 220, Rpx = 145;
+    const R = o.R || Math.max(Math.abs(o.avg), 1) * 0.2;
+    const k = Rpx / R;
+    const X = s => cx + (s - o.avg) * k, Y = t => cy + t * k;
+    let g = "";
+    // axes (the sigma = 0 axis is pinned to the edge if it is off-screen)
+    g += arrow(20, cy, W - 14, cy, C.mute, 1.2) + text(W - 8, cy + 20, o.xl, "end");
+    const zero = X(0), ax = Math.min(Math.max(zero, 30), W - 30), off = Math.abs(ax - zero) > 1;
+    g += arrow(ax, 30, ax, H - 22, C.mute, 1.2) + text(ax, H - 6, o.yl + " (+ down)");
+    if (off) g += text(ax, 20, "axis not at 0", "middle", C.mute);
+    g += `<circle cx="${cx}" cy="${cy}" r="${o.R * k}" fill="none" stroke="${C.accent}" stroke-width="2.5"/>`;
+    g += dot(cx, cy, C.mute, 3.5) + text(cx, cy + 18, "C " + fmt(o.avg, o.d));
+    g += dot(cx + o.R * k, cy, C.normal) + text(cx + o.R * k + 6, cy - 9, o.p1 + " " + fmt(o.avg + o.R, o.d), "start", C.normal);
+    g += dot(cx - o.R * k, cy, C.normal) + text(cx - o.R * k - 6, cy - 9, o.p2 + " " + fmt(o.avg - o.R, o.d), "end", C.normal);
+    g += dot(cx, cy + o.R * k, C.shear) + text(cx, cy + o.R * k + 18, o.tm + " " + fmt(o.R, o.d), "middle", C.shear);
+    g += dot(cx, cy - o.R * k, C.shear);
+    for (const p of o.points) {
+      const x = X(p.s), y = Y(p.t), right = x >= cx;
+      if (p.diameter) g += line(x, y, 2 * cx - x, 2 * cy - y, p.col, 1.5, p.dash ? 'stroke-dasharray="6 5"' : "") + dot(2 * cx - x, 2 * cy - y, p.col, 4);
+      else g += line(cx, cy, x, y, p.col, 1, 'stroke-dasharray="3 4"');
+      g += dot(x, y, p.col, 6) + text(x + (right ? 10 : -10), y + (y >= cy ? 16 : -8), p.label, right ? "start" : "end", p.col);
+    }
+    if (o.angle) {
+      // X and the selected point differ by 2*theta, measured CCW on screen
+      const a0 = o.angle.from, a1 = a0 + o.angle.sweep;
+      g += arc(cx, cy, 36, a0, a1, C.ink);
+      const mid = M.rad((a0 + a1) / 2);
+      g += text(cx + 60 * Math.cos(mid), cy - 60 * Math.sin(mid), o.angle.label);
+    }
+    svg.innerHTML = g;
+  }
+
+  /* ---------- stress element ---------- */
+  function drawElement(svg, p, q, theta, unit) {
+    const c = 220, h = 70, a = M.rad(theta);
+    // local (u,v), v up, rotated CCW by theta, to screen
+    const P = (u, v) => [c + u * Math.cos(a) - v * Math.sin(a), c - (u * Math.sin(a) + v * Math.cos(a))];
+    const A = (u1, v1, u2, v2, col) => arrow(...P(u1, v1), ...P(u2, v2), col);
+    const scale = Math.max(Math.abs(p.sn), Math.abs(q.sn), Math.abs(p.tn), 1e-12);
+    const len = v => 22 + 48 * Math.abs(v) / scale;
+    const zero = v => Math.abs(v) < scale * 1e-6;
+    let g = line(c, c, c + 200, c, C.line, 1, 'stroke-dasharray="4 4"') + line(c, c, c, c - 200, C.line, 1, 'stroke-dasharray="4 4"')
+      + text(c + 205, c + 16, "x", "end") + text(c + 12, c - 190, "y");
+    g += `<polygon points="${[P(h, h), P(-h, h), P(-h, -h), P(h, -h)].join(" ")}" fill="#ffc8571f" stroke="${C.accent}" stroke-width="2.5"/>`;
+    // normal stresses on the four faces
+    [[1, 0, p.sn], [-1, 0, p.sn], [0, 1, q.sn], [0, -1, q.sn]].forEach(([nu, nv, s]) => {
+      if (zero(s)) return;
+      const near = h + 14, far = near + len(s);
+      const from = s > 0 ? near : far, to = s > 0 ? far : near;
+      g += A(nu * from, nv * from, nu * to, nv * to, C.normal);
+    });
+    // shear: +tau on the +x' face points to +y'
+    if (!zero(p.tn)) {
+      const d = Math.sign(p.tn) * Math.min(len(p.tn), h * 1.8) / 2, o = h + 7;
+      g += A(o, -d, o, d, C.shear) + A(-o, d, -o, -d, C.shear) + A(-d, o, d, o, C.shear) + A(d, -o, -d, -o, C.shear);
+    }
+    // axis x' and angle
+    g += line(c, c, ...P(h, 0), C.ink, 1.5) + text(...P(h - 18, 9), "x′") + arc(c, c, 34, 0, theta, C.ink);
+    g += text(14, 22, `θ = ${fmt(theta, 2)}°`, "start");
+    g += text(14, 396, `x′ faces: σ = ${fmt(p.sn)} ${unit}`, "start", C.normal);
+    g += text(14, 414, `y′ faces: σ = ${fmt(q.sn)} ${unit}`, "start", C.normal);
+    g += text(14, 432, `τx′y′ = ${fmt(p.tn)} ${unit}`, "start", C.shear);
+    svg.innerHTML = g;
+  }
+
+  const stats = (el, list) => el.innerHTML = list.map(([k, v]) => `<div class="stat"><span>${k}</span><b>${v}</b></div>`).join("");
+
+  function read(form, names) {
+    const out = {};
+    for (const n of names) {
+      const raw = form.elements[n].value.trim(), v = Number(raw);
+      if (raw === "" || !Number.isFinite(v)) throw new Error(`Enter a number for ${n}.`);
+      if (Math.abs(v) > 1e12) throw new Error(`${n} is too large.`);
+      out[n] = v;
+    }
+    return out;
+  }
+
+  /* ---------- stress tab ---------- */
+  function renderStress() {
+    let i;
+    try { i = read(sForm, ["sx", "sy", "txy", "theta"]); $("#stressError").textContent = ""; }
+    catch (e) { $("#stressError").textContent = e.message + " Results below are from the last valid input."; return; }
+    const u = sForm.elements.unit.value;
+    const r = M.analyseStress(i.sx, i.sy, i.txy, i.theta);
+    const q = M.transform(i.sx, i.sy, i.txy, i.theta + 90);
+    const dir = v => r.isotropic ? "any direction" : fmt(v, 2) + "°";
+    stats($("#stressResults"), [
+      ["Principal stress σ1", `${fmt(r.s1)} ${u}`], ["at θp1", dir(r.tp1)],
+      ["Principal stress σ2", `${fmt(r.s2)} ${u}`], ["at θp2", dir(r.tp2)],
+      ["Max in-plane shear τmax", `${fmt(r.tmax)} ${u}`], ["+τmax plane θs (σ = average)", dir(r.ts)],
+      [`Normal stress σθ`, `${fmt(r.plane.sn)} ${u}`], [`Shear stress τθ`, `${fmt(r.plane.tn)} ${u}`],
+      ["Absolute max shear (σ3 = 0)", `${fmt(r.tmaxAbs)} ${u}`], ["von Mises stress", `${fmt(r.vonMises)} ${u}`]
+    ]);
+    const points = [
+      { s: i.sx, t: i.txy, label: "X (θ=0°)", col: C.mute, diameter: true, dash: true },
+      { s: r.plane.sn, t: r.plane.tn, label: "θ", col: C.ink, diameter: true }
+    ];
+    // screen angle of X: shear is plotted downward, so +tau sits below the axis
+    const from = -M.deg(Math.atan2(i.txy, (i.sx - i.sy) / 2));
+    drawMohr($("#mohr"), { avg: r.avg, R: r.R, d: 2, points, xl: `σ (${u})`, yl: `τ (${u})`, p1: "σ1", p2: "σ2", tm: "τmax",
+      angle: r.isotropic ? null : { from, sweep: 2 * (((i.theta % 180) + 180) % 180), label: "2θ" } });
+    drawElement($("#element"), r.plane, q, i.theta, u);
+    $("#stressWork").textContent =
+`Centre   C = (σx+σy)/2 = (${i.sx} + ${i.sy})/2 = ${fmt(r.avg)}
+Half difference  (σx−σy)/2 = ${fmt((i.sx - i.sy) / 2)}
+Radius   R = √(${fmt((i.sx - i.sy) / 2)}² + ${i.txy}²) = ${fmt(r.R)}
+σ1 = C + R = ${fmt(r.s1)}      σ2 = C − R = ${fmt(r.s2)}
+${r.isotropic ? "R = 0: every plane is principal." : `θp1 = ½·atan2(2×${i.txy}, ${fmt(i.sx - i.sy)}) = ${fmt(r.tp1)}°`}
+At θ = ${i.theta}°  (2θ = ${2 * i.theta}°):
+σθ = ${fmt(r.avg)} + (${fmt((i.sx - i.sy) / 2)})·cos2θ + (${i.txy})·sin2θ = ${fmt(r.plane.sn)}
+τθ = −(${fmt((i.sx - i.sy) / 2)})·sin2θ + (${i.txy})·cos2θ = ${fmt(r.plane.tn)}
+Check: σθ + σθ+90 = ${fmt(r.plane.sn + q.sn)} = σx + σy = ${fmt(i.sx + i.sy)}`;
+  }
+
+  /* ---------- rosette tab ---------- */
+  let last = null;
+  function renderRosette() {
+    let i, r;
+    const type = rForm.elements.type.value;
+    try {
+      i = read(rForm, ["ea", "eb", "ec", "E", "nu"]);
+      r = M.analyseRosette(type, i.ea, i.eb, i.ec, i.E, i.nu);
+      $("#rosetteError").textContent = "";
+    } catch (e) { $("#rosetteError").textContent = e.message + " Results below are from the last valid input."; return; }
+    last = r;
+    const dir = v => r.isotropic ? "any direction" : fmt(v, 2) + "°";
+    stats($("#rosetteResults"), [
+      ["εx", fmt(r.ex) + " µε"], ["εy", fmt(r.ey) + " µε"], ["γxy (engineering)", fmt(r.gxy) + " µrad"],
+      ["ε1", fmt(r.e1) + " µε"], ["ε2", fmt(r.e2) + " µε"], ["γmax in-plane", fmt(r.gmax) + " µrad"],
+      ["θp1 (ε1 and σ1)", dir(r.tp1)], ["θp2", dir(r.tp2)], ["ε3 (through thickness)", fmt(r.e3) + " µε"],
+      ["σx", fmt(r.sx) + " MPa"], ["σy", fmt(r.sy) + " MPa"], ["τxy", fmt(r.txy) + " MPa"],
+      ["σ1", fmt(r.s1) + " MPa"], ["σ2", fmt(r.s2) + " MPa"], ["τmax in-plane", fmt(r.tmax) + " MPa"]
+    ]);
+    const angles = type === "delta" ? [0, 60, 120] : [0, 45, 90];
+    const names = ["a", "b", "c"], vals = [i.ea, i.eb, i.ec];
+    // gauges
+    const c = 220;
+    const end = (a, d) => [c + d * Math.cos(M.rad(a)), c - d * Math.sin(M.rad(a))];
+    let g = `<circle cx="${c}" cy="${c}" r="170" fill="none" stroke="${C.line}"/>` + arrow(c, c, c + 205, c, C.line, 1) + arrow(c, c, c, c - 205, C.line, 1);
+    angles.forEach((a, k) => {
+      g += line(...end(a, 40), ...end(a, 130), C.accent, 16, 'opacity="0.35"') + line(...end(a, 40), ...end(a, 130), C.accent, 2);
+      g += text(...end(a, 152), `${names[k]} ${a}°`) + text(...end(a, 92), `${vals[k]}`);
+    });
+    if (!r.isotropic) [[r.tp1, "ε1, σ1", C.normal], [r.tp2, "ε2, σ2", C.shear]].forEach(([a, n, col]) => {
+      g += line(...end(a + 180, 185), ...end(a, 185), col, 2, 'stroke-dasharray="8 6"') + text(...end(a, 198), n, "middle", col);
+    });
+    g += text(12, 428, `θp1 = ${dir(r.tp1)} CCW from gauge a`, "start");
+    $("#gauges").innerHTML = g;
+    // strain circle: each gauge reading is the point at its own angle
+    const points = angles.map((a, k) => {
+      const p = M.transform(r.ex, r.ey, r.gxy / 2, a);
+      return { s: p.sn, t: p.tn, label: names[k], col: C.ink };
+    });
+    drawMohr($("#strainMohr"), { avg: r.avg, R: r.R, d: 1, points, xl: "ε (µε)", yl: "γ/2", p1: "ε1", p2: "ε2", tm: "γmax/2" });
+    const eq = type === "delta"
+      ? `εy = (2εb + 2εc − εa)/3 = (2×${i.eb} + 2×${i.ec} − ${i.ea})/3 = ${fmt(r.ey)}
+γxy = 2(εb − εc)/√3 = 2×(${i.eb} − ${i.ec})/√3 = ${fmt(r.gxy)}`
+      : `εy = εc = ${fmt(r.ey)}
+γxy = 2εb − εa − εc = 2×${i.eb} − ${i.ea} − ${i.ec} = ${fmt(r.gxy)}`;
+    $("#rosetteWork").textContent =
+`εx = εa = ${i.ea}
+${eq}
+C = (εx+εy)/2 = ${fmt(r.avg)}      R = √[((εx−εy)/2)² + (γxy/2)²] = ${fmt(r.R)}
+ε1 = C + R = ${fmt(r.e1)}      ε2 = C − R = ${fmt(r.e2)}
+E/(1−ν²) = ${i.E}/(1 − ${i.nu}²) = ${fmt(i.E / (1 - i.nu * i.nu))} GPa
+σ1 = E/(1−ν²)·(ε1 + νε2)×10⁻³ = ${fmt(r.s1)} MPa
+σ2 = E/(1−ν²)·(ε2 + νε1)×10⁻³ = ${fmt(r.s2)} MPa
+G = E/[2(1+ν)] = ${fmt(r.G)} GPa,  τxy = G·γxy×10⁻³ = ${fmt(r.txy)} MPa`;
+  }
+
+  /* ---------- validation ---------- */
+  function renderValidation() {
+    $("#cases").innerHTML = V.cases.map((c, n) => {
+      const rows = V.run(M, c);
+      const inputs = Object.entries(c.input).map(([k, v]) => `${k}=${v}`).join(", ");
+      return `<div class="card"><h2>${c.id}: ${c.title} <span class="${rows.every(r => r.pass) ? "ok" : "bad"}">${rows.every(r => r.pass) ? "PASS" : "FAIL"}</span></h2>
+      <p>${inputs}</p><div class="scroll"><table><tr><th>Quantity</th><th>Hand</th><th>App</th><th>Difference</th></tr>
+      ${rows.map(r => `<tr><td>${r.key}</td><td>${r.expected.toFixed(3)}</td><td>${r.computed.toFixed(3)}</td><td>${fmt(r.diff, 4)}</td></tr>`).join("")}
+      </table></div><button type="button" data-load="${n}">Load into calculator</button></div>`;
+    }).join("");
+  }
+
+  /* ---------- navigation, state, events ---------- */
+  function show(tab) {
+    if (!["stress", "rosette", "validation", "conventions"].includes(tab)) tab = "stress";
+    $$("section").forEach(s => s.classList.toggle("on", s.id === tab));
+    $$("[data-tab]").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === tab));
+  }
+  const current = () => $("section.on").id;
+  const setTheta = v => {
+    sForm.elements.theta.value = Math.round(v * 1000) / 1000;
+    $("#thetaRange").value = v; renderStress();
+  };
+  function fill(form, obj) { for (const [k, v] of Object.entries(obj)) if (form.elements[k]) form.elements[k].value = v; }
+
+  $$("[data-tab]").forEach(b => b.onclick = () => show(b.dataset.tab));
+  sForm.addEventListener("input", e => {
+    if (e.target.id === "thetaRange") sForm.elements.theta.value = e.target.value;
+    else $("#thetaRange").value = sForm.elements.theta.value;
+    renderStress();
+  });
+  rForm.addEventListener("input", renderRosette);
+  $$("[data-jump]").forEach(b => b.onclick = () => {
+    try {
+      const i = read(sForm, ["sx", "sy", "txy"]), r = M.analyseStress(i.sx, i.sy, i.txy, 0);
+      setTheta(b.dataset.jump === "p" ? r.tp1 : r.ts);
+    } catch (e) { $("#stressError").textContent = e.message; }
+  });
+  let timer = null;
+  $("#spin").onclick = e => {
+    if (timer) { clearInterval(timer); timer = null; }
+    else timer = setInterval(() => { let t = (Number(sForm.elements.theta.value) || 0) + 1; setTheta(t > 180 ? t - 360 : t); }, 40);
+    e.target.setAttribute("aria-pressed", !!timer);
+  };
+  // drag on the circle: screen angle from X is 2*theta
+  const mohr = $("#mohr");
+  let dragging = false;
+  function drag(e) {
+    const i = read(sForm, ["sx", "sy", "txy"]);
+    const b = mohr.getBoundingClientRect();
+    const x = (e.clientX - b.left) * 520 / b.width - 260, y = (e.clientY - b.top) * 440 / b.height - 220;
+    const from = -M.deg(Math.atan2(i.txy, (i.sx - i.sy) / 2));
+    let two = M.deg(Math.atan2(-y, x)) - from;
+    two = ((two + 180) % 360 + 360) % 360 - 180;
+    setTheta(Math.round(two) / 2);
+  }
+  mohr.onpointerdown = e => { dragging = true; mohr.setPointerCapture(e.pointerId); drag(e); };
+  mohr.onpointermove = e => { if (dragging) drag(e); };
+  mohr.onpointerup = mohr.onpointercancel = () => { dragging = false; };
+
+  $("#send").onclick = () => {
+    if (!last || $("#rosetteError").textContent) return;
+    const r6 = v => Math.round(v * 1e6) / 1e6;
+    fill(sForm, { sx: r6(last.sx), sy: r6(last.sy), txy: r6(last.txy), unit: "MPa" });
+    show("stress"); setTheta(last.tp1);
+  };
+  $("#cases").addEventListener("click", e => {
+    if (e.target.dataset.load === undefined) return;
+    const c = V.cases[e.target.dataset.load];
+    if (c.kind === "stress") { fill(sForm, c.input); show("stress"); setTheta(c.input.theta); }
+    else { fill(rForm, { type: c.kind, ...c.input }); show("rosette"); renderRosette(); }
+  });
+  $("#share").onclick = e => {
+    const tab = current(), q = new URLSearchParams({ tab });
+    const form = tab === "rosette" ? rForm : sForm;
+    new FormData(form).forEach((v, k) => q.set(k, v));
+    const url = location.href.split("#")[0] + "#" + q;
+    history.replaceState(null, "", url);
+    const done = m => { e.target.textContent = m; setTimeout(() => e.target.textContent = "Copy link to this state", 2000); };
+    navigator.clipboard ? navigator.clipboard.writeText(url).then(() => done("Link copied"), () => done("Link is in the address bar"))
+      : done("Link is in the address bar");
+  };
+
+  const q = new URLSearchParams(location.hash.slice(1));
+  const tab = q.get("tab") || "stress";
+  fill(tab === "rosette" ? rForm : sForm, Object.fromEntries(q));
+  $("#thetaRange").value = sForm.elements.theta.value;
+  renderValidation(); renderStress(); renderRosette(); show(tab);
+})();
+</script>
 </body>
 </html>

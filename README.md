@@ -2,7 +2,7 @@
 
 An interactive web application for 2D stress analysis and strain rosette reduction (EMT 5203 Experimental Stress Analysis).
 
-**Live app:** https://YOUR-USERNAME.github.io/stress-bench/
+**Live app:** https://mumoeric48.github.io/stress-bench/
 
 ## Features
 - Principal stresses and directions, maximum shear, and stresses on any plane
@@ -14,7 +14,7 @@ An interactive web application for 2D stress analysis and strain rosette reducti
 - Plain HTML, CSS and JavaScript. No libraries, no build step, no data collected
 
 ## Run
-Open `index.html` in a browser. Tests (Node): `node tests/test.js`
+Open `index.html` in a browser. All source is in that file: styles, then the mechanics (calculations), validation cases and interface scripts.
 
 ## Sign conventions
 - Tension positive. τxy positive when it acts in +y on the +x face.
@@ -87,9 +87,3 @@ Stresses in MPa, strains in µε, angles in degrees. The Validation tab compares
 
 ## AI assistance
 Developed with AI assistance, as permitted by the assignment.
-
-## Deploy on GitHub Pages
-1. Create a public repository named `stress-bench`.
-2. Upload the contents of this folder, so `index.html` is at the top level.
-3. Settings → Pages → Source: *Deploy from a branch* → `main`, `/ (root)` → Save.
-4. Replace `YOUR-USERNAME` in the live link above.
