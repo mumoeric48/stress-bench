@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stress Bench: 2D stress and rosette analysis</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header>
+  <div>
+    <h1>Stress Bench</h1>
+    <p>Turn the plane, watch the circle. 2D stress and strain rosette analysis.</p>
+  </div>
+  <button id="share" type="button">Copy link to this state</button>
+</header>
+<nav role="tablist">
+  <button role="tab" data-tab="stress">Stress</button>
+  <button role="tab" data-tab="rosette">Rosette</button>
+  <button role="tab" data-tab="validation">Validation</button>
+  <button role="tab" data-tab="conventions">Conventions</button>
+</nav>
+
+<main>
+<section id="stress">
+  <form class="card inputs" id="stressForm" onsubmit="return false">
+    <label><span>σ<sub>x</sub></span><input type="number" step="any" name="sx" value="80"></label>
+    <label><span>σ<sub>y</sub></span><input type="number" step="any" name="sy" value="20"></label>
+    <label><span>τ<sub>xy</sub></span><input type="number" step="any" name="txy" value="40"></label>
+    <label>Unit<select name="unit"><option>MPa</option><option>kPa</option><option>GPa</option><option>psi</option><option>ksi</option></select></label>
+    <label class="wide">Plane angle θ (° CCW from +x to the face normal)
+      <span class="angle"><input type="range" id="thetaRange" min="-180" max="180" step="0.5" value="30"><input type="number" step="any" name="theta" value="30"></span></label>
+    <div class="wide buttons">
+      <button type="button" data-jump="p">Go to principal plane</button>
+      <button type="button" data-jump="s">Go to max shear plane</button>
+      <button type="button" id="spin" aria-pressed="false">Rotate continuously</button>
+    </div>
+  </form>
+  <p class="error" id="stressError" role="alert"></p>
+  <div class="results" id="stressResults"></div>
+  <div class="pair">
+    <figure class="card"><figcaption>Mohr's circle <small>drag anywhere on it to turn the plane</small></figcaption><svg id="mohr" viewBox="0 0 520 440" role="img" aria-label="Mohr's circle for stress"></svg></figure>
+    <figure class="card"><figcaption>Stress element at θ <small>arrows show true directions</small></figcaption><svg id="element" viewBox="0 0 440 440" role="img" aria-label="Rotated stress element"></svg></figure>
+  </div>
+  <details class="card"><summary>Show the working with these numbers</summary><pre id="stressWork"></pre></details>
+</section>
+
+<section id="rosette">
+  <form class="card inputs" id="rosetteForm" onsubmit="return false">
+    <label class="wide">Rosette type<select name="type"><option value="rectangular">Rectangular (0°, 45°, 90°)</option><option value="delta">Delta (0°, 60°, 120°)</option></select></label>
+    <label><span>ε<sub>a</sub> (µε)</span><input type="number" step="any" name="ea" value="500"></label>
+    <label><span>ε<sub>b</sub> (µε)</span><input type="number" step="any" name="eb" value="600"></label>
+    <label><span>ε<sub>c</sub> (µε)</span><input type="number" step="any" name="ec" value="-100"></label>
+    <label>E (GPa)<input type="number" step="any" name="E" value="200"></label>
+    <label>Poisson's ratio ν<input type="number" step="any" name="nu" value="0.3"></label>
+    <div class="wide buttons"><button type="button" id="send">Open these stresses in the Stress tab</button></div>
+  </form>
+  <p class="error" id="rosetteError" role="alert"></p>
+  <div class="results" id="rosetteResults"></div>
+  <div class="pair">
+    <figure class="card"><figcaption>Gauge layout and principal axes <small>gauge a lies on +x</small></figcaption><svg id="gauges" viewBox="0 0 440 440" role="img" aria-label="Rosette gauge layout"></svg></figure>
+    <figure class="card"><figcaption>Mohr's circle of strain <small>points a, b, c are your gauges</small></figcaption><svg id="strainMohr" viewBox="0 0 520 440" role="img" aria-label="Mohr's circle for strain"></svg></figure>
+  </div>
+  <details class="card"><summary>Show the working with these numbers</summary><pre id="rosetteWork"></pre></details>
+</section>
+
+<section id="validation">
+  <p>Expected values were worked by hand (full working in the README). The computed column is produced live by the same code the calculator uses. Tolerance ±0.002.</p>
+  <div id="cases"></div>
+</section>
+
+<section id="conventions" class="card">
+  <h2>Sign conventions</h2>
+  <ul>
+    <li>Tensile normal stress and strain are positive.</li>
+    <li>τ<sub>xy</sub> is positive when it acts in +y on the face whose outward normal is +x.</li>
+    <li>Angles are positive counter-clockwise from +x, measured to the outward normal of the face.</li>
+    <li>On Mohr's circle the shear axis points <b>down</b>, so a CCW turn θ of the element is a CCW turn 2θ on the circle.</li>
+    <li>γ<sub>xy</sub> is engineering shear strain. The strain circle plots γ/2.</li>
+  </ul>
+  <h2>Assumptions</h2>
+  <ul>
+    <li>Plane stress (σ<sub>z</sub> = 0) with a homogeneous, isotropic, linear elastic material.</li>
+    <li>Small strains. Gauges read at one point on a free surface.</li>
+    <li>No corrections for transverse sensitivity, temperature or lead-wire resistance.</li>
+  </ul>
+  <h2>Core equations</h2>
+  <pre>σn(θ) = (σx+σy)/2 + (σx−σy)/2·cos2θ + τxy·sin2θ
+τn(θ) = −(σx−σy)/2·sin2θ + τxy·cos2θ
+σ1,2  = (σx+σy)/2 ± √[((σx−σy)/2)² + τxy²]
+θp    = ½·atan2(2τxy, σx−σy)          (direction of σ1)
+θs    = θp − 45°                        (plane carrying +τmax)
+
+Rectangular: εx=εa   εy=εc              γxy=2εb−εa−εc
+Delta:       εx=εa   εy=(2εb+2εc−εa)/3  γxy=2(εb−εc)/√3
+
+σ1 = E/(1−ν²)·(ε1+νε2)    σ2 = E/(1−ν²)·(ε2+νε1)    G = E/[2(1+ν)]</pre>
+</section>
+</main>
+<script src="js/mechanics.js"></script>
+<script src="js/validation.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
